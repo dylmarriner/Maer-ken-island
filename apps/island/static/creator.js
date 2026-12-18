@@ -10,10 +10,12 @@ import {
   fillChrome,
   getImage,
   getJson,
+  isReadOnlyPublicViewer,
   postJson,
   rememberToken,
   reportOffline,
   storedToken,
+  syncViewerNavigation,
 } from "/static/app.js";
 
 const form = document.getElementById("creator");
@@ -22,6 +24,7 @@ const submitEl = document.getElementById("submit");
 const submitHintEl = document.getElementById("submit-hint");
 const writesEl = document.getElementById("writes");
 const tokenFieldset = document.getElementById("token-fieldset");
+const viewerModeBannerEl = document.getElementById("viewer-mode-banner");
 
 function fill(select, values, chosen) {
   select.replaceChildren(...values.map((value) => el("option", value, { value })));
@@ -247,8 +250,11 @@ async function setup() {
     writesEl.textContent = describeWrites(status);
     writesEl.classList.toggle("is-error", status.writes_mode === "disabled");
     tokenFieldset.hidden = status.writes_mode !== "token";
-    if (status.writes_mode === "disabled") {
-      lockForm("Creating people is off on this server, so the form is read-only.");
+    const readOnlyPublic = isReadOnlyPublicViewer(status, location.search);
+    syncViewerNavigation(readOnlyPublic);
+    if (viewerModeBannerEl) viewerModeBannerEl.hidden = !readOnlyPublic;
+    if (readOnlyPublic) {
+      lockForm("Creating people is off in read-only public viewer mode.");
     } else if (status.data_dir) {
       submitHintEl.textContent = `They are written to ${status.data_dir}/humans the moment you do.`;
     }

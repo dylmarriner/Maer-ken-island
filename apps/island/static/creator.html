@@ -17,7 +17,9 @@
       <a href="/">Overview</a>
       <a href="/people">People</a>
       <a href="/island">The island</a>
-      <a href="/creator" aria-current="page">Create a human</a>
+      <a href="/creator" aria-current="page" data-operator-only="true">Create a human</a>
+      <a href="/god" data-operator-only="true">God's UI</a>
+      <a href="/spectate">Public View</a>
     </nav>
   </div>
 </header>
@@ -32,6 +34,11 @@
   <p class="banner is-error" id="offline" hidden>
     <strong>The dashboard cannot reach the island server.</strong>
     <span id="offline-detail">Check that <code>island serve</code> is still running, then reload.</span>
+  </p>
+
+  <p class="banner is-quiet" id="viewer-mode-banner" hidden role="status" aria-live="polite">
+    <strong>Read-only public viewer.</strong>
+    <span>This server publishes live world projections with zero mutation controls.</span>
   </p>
 
   <p class="banner is-quiet" id="writes">Checking whether this dashboard may create people…</p>

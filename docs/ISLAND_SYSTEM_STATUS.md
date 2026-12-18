@@ -1,5 +1,72 @@
 # Island system status
 
+## Hybrid extension — status as of 2026-12-03
+
+The owner has approved the [hybrid civilisation architecture](agent-world/HYBRID_CIVILISATION.md)
+and [delivery roadmap](agent-world/ROADMAP.md). The original simulation remains authoritative;
+preserve existing native systems and historical evidence below.
+
+### Phase 1 / Gates 1–3 hardening & verification (verified 2026-12-03)
+
+- Hardened `crates/mk_engine/src/regional/embodiment.rs` (`is_protected_founder` case-insensitive `"gem-d"`/`"gem-k"` and native-name collision guards, `validate_against_humans` bounds for `MAX_RECENT_COMMAND_IDS` and inactive `pending_intention`), `crates/mk_civilisation/src/store.rs` (`Store::bind_embodiment` founder rejection), `crates/mk_engine/tests/hybrid_embodiment.rs`, and `crates/mk_civilisation/tests/embodiment_migration.rs`.
+- Upgraded `sdk/python/maer_mcp.py` to MCP 2.0 (`MCPServer`) with strict Pydantic v2 boundary schemas (`ExternalIntentCommand`, `GatewayActionRequest`, `sanitize_tool_error` in `sdk/python/maer_schema.py`), `fixtures/eval/phase1_embodiment_dataset.json`, `scripts/tests/test_phase1_mcp_eval.py`, and `scripts/test-agent-mcp.py`.
+- Observed passing Phase 1 checks: `cargo fmt --all -- --check` (exit 0), `! cargo tree -p island | grep -qi bevy` (Bevy-free), `embodiment_migration` (1/1), `hybrid_embodiment` (7/7), `hybrid_actions` (5/5), `topology_hash_baseline` (1/1), `test_phase1_mcp_eval.py` (2/2), and `scripts/test-agent-mcp.py` (PASS).
+
+### Phase 2 / Gate 2 extension — Child-to-adult entry & strict minor protection (verified 2026-12-03)
+
+- `EMBD-04` (`crates/mk_engine/src/regional/{embodiment.rs,create_human.rs,commands.rs,replay.rs,life.rs}`, `crates/mk_engine/tests/hybrid_child_entry.rs`): `MINIMUM_ADULT_CONSENT_AGE_YEARS = 18.0`, `MINIMUM_PARENT_AGE_GAP_YEARS = 12.0`, `MinorParentPlacement`, `ParentingConsentCommand`, `IneligibleOrNonConsentingParent`, WHO newborn-compatible height bound (`45.0..=272.0` cm), `create_human_with_parent_placement`, `BirthRecordSchema` parentage, and `IslandLife::apply_guardian_caregiving`.
+- `EMBD-05` (`crates/mk_engine/src/humans/{autonomy.rs,mod.rs,lifecycle.rs}`, `crates/mk_engine/src/regional/{society.rs,actions.rs}`, `crates/mk_engine/tests/minor_protection.rs`, `UPSTREAM.md`, `sdk/python/maer_schema.py`, `fixtures/eval/phase2_minor_protection_dataset.json`, `scripts/tests/test_phase2_minor_protection.py`): `ADULT_CONSENT_AGE_YEARS = 18.0` on intimacy & conception, `SocietyError::MinorContractForbidden` & `TimedActionError::MinorContractForbidden`, and strict Pydantic v2 `ExternalAdmissionRequest`.
+- Observed passing Phase 2 checks: `cargo fmt --all -- --check` (exit 0), `children_do_not_do_adult_actions` (1/1 passed, `0.00s`), `hybrid_child_entry` (2/2 passed), `minor_protection` (2/2 passed), `hybrid_embodiment` (7/7 passed), `hybrid_society` (3/3 passed, `3.97s`), `hybrid_actions` (5/5 passed), and `.venv/bin/python -m unittest scripts/tests/test_phase2_minor_protection.py scripts/tests/test_phase1_mcp_eval.py -v` (3/3 passed, `0.024s`).
+
+### Gates 4–9 & Phase 4b/5/7/8 consolidated implementation & verification snapshot (2026-12-03, commit `035bb33`)
+
+- **Gate 4 & Phase 4b (`ECON-01`..`ECON-05`):**
+  - `crates/mk_civilisation/src/{store.rs,lib.rs,bin/maer-gateway.rs}` + `tests/ledger_reconciliation.rs` (`export_reconciliation_payload`, `Store::export_reconciliation_import`, `Store::mark_reconciled`, HTTP 409 freeze, `/v1/operator/reconcile*`) and `crates/mk_engine/src/regional/{actions.rs,society.rs,life.rs,industry/{chain.rs,gas_plant.rs,food_timber_estate.rs}}` + `tests/hybrid_industry_town.rs` (`GasStore::deliver_to_town_use`, `IndustryChain::settle_gas_delivery`, `FoodTimberEstate::step_and_settle` inside `IslandLife::audited`, `town_work` resident eligibility).
+  - Observed passes: `mk_civilisation` (`ledger_reconciliation` 6/6, `embodiment_migration` 1/1, `maer-gateway` 2/2 — **9/9 passed**), `hybrid_industry_town` (**3/3 passed**, `3.93s`), `hybrid_society` (**3/3 passed**, `3.97s`).
+- **Gate 5 (`SOCL-01`..`SOCL-05`):** `crates/mk_engine/src/regional/social_lifecycle.rs` wired into `regional/{mod.rs,commands.rs,replay.rs,life.rs,provenance.rs}` and `apps/island/src/serve/{projection.rs,sim.rs}` + `tests/hybrid_social_lineage.rs` (**4/4 passed**).
+- **Gates 6 & 8 (`DETR-01`..`DETR-04`, `PORT-01`..`PORT-06`):** `crates/mk_engine/src/regional/provenance.rs` (secret-scrubbed causal provenance, 64 MiB cap, `atomic_write_with_parent_fsync`), `apps/island/src/serve/{auth.rs,rate_limit.rs,mod.rs,server.rs}` (`validate_public_bind_auth` with `ISLAND_BEHIND_TLS_PROXY=1`, deterministic token-bucket `429` + `Retry-After`, `POST /api/world/moderation/suspend`, `/public`, `/api/public/world`, `/api/world/provenance`, 9 hybrid `/api/world/*` POST routes, `/api/health` 503 sim-stop watchdog), `apps/island/tests/portal_security.rs` (**9/9 passed** in `18.35s`, including `hybrid_world_http_routes_enforce_auth_and_queue_canonical_commands`), `apps/island` `--lib` (**67/67 passed**, 1 ignored `slow_what_a_step_and_a_digest_cost`, `164.93s`), `crates/mk_engine/tests/hybrid_determinism_recovery.rs` (**3/3 passed**).
+- **Gate 7 & 9 (`VIEW-01`..`VIEW-05`, `VALD-01`, `VALD-03`, `VALD-04`):**
+  - Python closed-alpha SDK/MCP: `sdk/python/{maer_schema.py,maer_world.py,maer_mcp.py}` (`settle_deceased_estate` + 12 hybrid endpoints) + `.venv/bin/python -m unittest discover -s scripts/tests -v` (**23/23 passed**, covering `test_phase7_closed_alpha_sdk.py` loopback HTTP + secret redaction, `test_phase1_mcp_eval.py`, `test_phase2_minor_protection.py`, `test_sync_maerken_upstream.py`); `python3 scripts/check-repository.py` (**PASS**, 24 landing pages).
+  - Web dashboard: `apps/island/static/{lineage-tree.mjs,people.*,island.*,style.css}` + `apps/island/src/serve/pages.rs` + `node --test apps/island/tests/*.test.mjs` (**73/73 passed**), `node --test scripts/tests/*.test.mjs` (**12/12 passed**), `node --check` on `apps/island/static/*.js`/`.mjs` (**PASS**).
+  - Bevy 3D desktop viewer & wire schema: `crates/mk_island_api/src/wire.rs` (`Person.cognition_provider`, `Person.parent_ids`), `apps/island/tests/schema.rs` (**4/4 passed** in `0.00s`), `apps/island_ui/src/{civilisation_inspector.rs,lib.rs,main.rs,scene.rs}` (`cargo test --locked -p island_ui` **107/107 passed** — 97 lib in `0.39s`, 6 bin in `0.00s`, 1 `civilisation_inspector` in `0.00s`, 3 `reading_an_island` in `4.59s`; `cargo clippy --locked -p island -p island_ui --all-targets -- -D warnings` **PASS**; `cargo fmt -p island -p island_ui -p mk_engine -- --check` **PASS**; `#![forbid(unsafe_code)]` and disabled `ktx2`/`tonemapping_luts`/`bevy_audio`/`bevy_gilrs` preserved; `! cargo tree -p island | grep -qi bevy` **PASS**).
+  - Allocation bounds, disaster recovery & multi-gen: `cargo test --locked -p mk_engine --features construction-counters --test island_allocation_bounds` (**1/1 passed** in `29.12s`), `hybrid_disaster_recovery` (**2/2 passed**), `hybrid_multigen_validation` (**1/1 passed**, `1 ignored`), `topology_hash_baseline` (**1/1 passed**).
+- **Release, Slow, Render, Benchmark & Audit Verification (2026-12-03, `48c1798` + `WEEK_DIGEST` re-pin):**
+  - `--release` `slow_a_year_of_island_weather_matches_the_reference_packs`: **1/1 passed** (`62.78s`).
+  - `--release` `slow_a_week_on_the_island_matches_the_reference_packs`: **1/1 passed** (`92.70s`), owner-approved re-pin to `ce484bbe0a433b2ecfcdb30440af5ff0cbb8d4eb48d016c61da648c48357aba5` covering Nov 28 Phase 4b/economy/human commits (`5509060`, `fbde695`, `207fbe9`; `28,563` audits, `0` food/water shortfalls, `108` economy events, `200,000` trees, Gem-D `13.0/13.0 kg`, Gem-K `10.4/10.4 kg`, temperate forest NPP `471 g C/m²/yr`).
+  - `--release` `slow_multigenerational_hybrid_validation`: **1/1 passed** (`2.46s`).
+  - Bevy X11 headless smoke (Mesa lavapipe `lvp_icd.json`): `scripts/render-smoke.sh` island (**PASS**, `10,414` colours, `1.2%` land, `29.6%` sea, `0.41%` light text) & estate (**PASS**, `6,707` colours, `55.6%` yard, `48` models), `scripts/interaction-smoke.sh` (**PASS**, drag `39.94%`, scroll `59.00%`, `e` `61.44%`, `i` `61.60%`, estate click `61.61%`).
+  - Release `island_bench`: `benchmarks/2026-12-03-hybrid-release-baseline.json` (`14` inhabitants, `83.14 tps`, `12.03 ms/tick`, `51.6 MB` snapshot, `743.8 MB` `VmHWM`, `snapshot_round_trip_hash_equal: true`) and `benchmarks/2026-12-03-hybrid-populated-200.json` (`214` inhabitants, `18.44 tps`, `54.24 ms/tick`, `56.0 MB` snapshot, `776.8 MB` `VmHWM`).
+  - `cargo audit`: **PASS** (`15` allowed warnings per `.cargo/audit.toml`); `cargo fmt --all -- --check`: **PASS**; `cargo clippy --workspace --exclude island_ui --all-targets --locked -- -D warnings` & `cargo clippy -p island_ui --all-targets --locked -- -D warnings`: **PASS**; `mk_civilisation`: **50/50**; `mk_island_client`: **10/10**.
+  - External hardware note: real-GPU Bevy frame-cost profiling remains unmeasured on non-lavapipe hardware.
+
+### Gate 1 — Baseline inventory (2026-12-02)
+
+| Canonical subsystem | Status | Notes / remaining gaps |
+|---|---|---|
+| Biology, physiology, circadian, needs, mortality | Implemented (`crates/mk_engine/src/humans/`) | `step_lifecycle`, Siler/Gompertz mortality, `bury_the_dead` audited; `Gem-D`/`Gem-K` protected from natural death by `governance::check`. |
+| Relationships, consent, reproduction, heredity, lineage | Implemented (`humans/mod.rs`, `humans/reproduction.rs`, `humans/lifecycle.rs`, `regional/life.rs`) | `apply_intimacy` requires target `attraction_average >= 0.4` and `desire >= CONSENT_DESIRE`; `attempt_conception`, 268-day `Pregnancy`, `deliver_due_births`, `adopt_newborns`, `BirthRecordSchema` lineage, and `physiques` genome inheritance are active. |
+| Deterministic scheduler & action dispatch | Implemented (`regional/scheduler.rs`, `regional/commands.rs`, `regional/replay.rs`) | 60s human substep, `IslandCommand` + `IslandReplayLog` replayable without live models. |
+| Snapshot & replay | Implemented (`io/island_snapshot.rs`, `regional/life.rs`, `regional/replay.rs`) | Versioned snapshot + `state_digest()` BLAKE3 verification. |
+| Transitional prototype (`mk_civilisation` + uncommitted `agent_construction.rs`) | Prototype / isolated | `agent_construction.rs` currently restricts `build_agent_structure` to `founders_enabled == false`; `mk_civilisation` SQLite ledger is separate from `IslandEconomy`/`MaterialLedger` (pending Gate 3/4). |
+
+Baseline verification recorded prior to Gate 2 edits (`--offline -j 1`):
+- `mk_civilisation`: 30 passed, 0 failed.
+- `mk_engine`: `island_create_human` (9 passed), `island_death` (1 passed), `island_human_runtime` (4 passed), `island_newborn` (1 passed), `island_replay` (29 passed), `island_scheduler` (2 passed, 1 ignored `slow_`), `island_snapshot` (18 passed, 1 ignored `slow_`) — 64 passed, 0 failed, 2 ignored.
+
+### Gate 2 — Canonical embodiment & identity migration (2026-12-02)
+
+- Implemented `crates/mk_engine/src/regional/embodiment.rs`: `CognitionProvider` (`Native` vs `External`), `DisconnectFallbackPolicy::SafeSurvival` (pure deterministic survival with zero RNG/network/wall-clock), `EmbodimentState` (`ActiveConnected`, `ActiveDisconnected`, `Revoked`, `Deceased`, `Removed`), `ExternalActionIntent`, `EmbodimentRegistry`, and `IslandLife` methods (`admit_external_account`, `apply_external_lifecycle`, `submit_external_intention`, `cognition_provider`).
+- Extracted pure-refactor `HumanSystem::step_on_with_decisions` and `step_regional_humans_with_decisions` (documented in `UPSTREAM.md`), leaving native and planetary callers bit-identical.
+- Wired `IslandCommand::{AdmitExternalAccount, ExternalAccountLifecycle, ExternalIntention}` into `IslandLife`, `replay.rs`, `interventions.rs`, and `apps/island/src/serve/{projection,sim}.rs`; native-only islands keep `embodiments.is_empty()` and an unchanged `state_digest()`.
+- Added idempotent `embodiment_bindings` SQLite table migration and `PersistedEmbodimentBinding` APIs in `crates/mk_civilisation/src/store.rs`, with atomic revocation in `Store::revoke`.
+
+### Gate 3 — Shared timed action integration (2026-12-02)
+
+- Implemented `crates/mk_engine/src/regional/actions.rs`: single authoritative timed action dispatcher (`TimedActionState`, `TimedActionRequest`, `NativeTimedActionCommand`, `ExternalTimedActionCommand`, `Vessel`, `CoastalFishery`) shared by `CognitionProvider::Native` and `CognitionProvider::External`.
+- Integrated real physical constraints and conservation ledgers: loaded land travel (`walking_time_s`, `loaded_walking_met`), coastal vessel building (`Material::Wood`, `carpentry_general`), sea travel against regional `ocean.currents` (refusing sea walks without a vessel), coastal fishing (`FishStock::harvest_biomass` + `MaterialLedger::land_fish` + 6-hourly `FishStock::fish` regeneration), forest harvesting (`MaterialLedger::gather_biotic`), placer mining (`IslandResources::work_day` + `bank_mined`), charcoal processing (`make_charcoal`), slope-checked and knowledge-gated construction (`is_buildable_cell` + `recipe_unlocked` + `place_structure`), and timed food/water consumption (`eat` / `drink` + `lose_water`), with biological pause handling for sleep, thirst, and hunger.
+- Wired `IslandCommand::{EnableCoastalFishery, NativeTimedAction, ExternalTimedAction}` into `commands.rs`, `replay.rs`, `life.rs` (`advance`, `six_hourly`, `snapshot`, `restore`, `state_digest`), and `apps/island/src/serve/{projection,sim}.rs`; native-only islands without timed actions keep `actions.is_empty()` and an unchanged `state_digest()`.
+- Gates 4–8 remain in active integration/verification (see status summary above; consolidated Rust test pass pending).
+
 Updated 2026-11-07. This records what is implemented, measured and verified, and the known
 fidelity limits. The project is **not complete**: see "Not done", and `WORK_REMAINING.md` at the
 repository root for every open item with what it needs. `HANDOFF.md` is the front door.

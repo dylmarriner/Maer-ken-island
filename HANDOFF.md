@@ -1,5 +1,85 @@
 # Handoff
 
+## Production readiness validation on work (baseline 4020107)
+
+Started clean and matched origin/main. No external deployment. The installed
+release built with `deploy/build-release.sh` was copied outside the checkout
+and run on loopback with the service's data, log, snapshot, autosave and resume
+flags. Health reported running with on-disk storage. SIGTERM saved tick 4
+in 99.2 seconds. A copy of the state directory resumed from latest.mks,
+served tick 5, and saved again in 121.5 seconds. Both shutdowns were within
+the unit's 300-second limit. This exercised the binary. Live systemd and TLS remain unverified.
+
+Container testing caught missing autosave/resume flags and unreadable input
+files in owner-only checkouts. The Docker entrypoint now shares systemd's
+state flags and the release script and image make packaged fixtures readable.
+Under umask 077 the rebuilt scenario is 0644 and its directory is 0755.
+Built deploy/Dockerfile with the optional CA mount documented in deploy/README.md.
+With Docker networking disabled, the non-root backend returned HTTP 200 on
+health and world requests, saved tick 1 on stop, resumed from latest.mks
+on restart and saved tick 2 on the second stop (49 seconds each).
+Use a persistent volume and a 300-second stop timeout.
+
+Passed repository contracts, formatting, headless workspace Clippy, 104 Node
+dashboard/script tests, 7 computer-service tests, npm audit and 25 Python tests
+with sdk/python/requirements-mcp.txt. cargo-audit 0.22.2 passed under repository
+policy with 13 warnings. The Linux backend tree excludes heapless and rustix.
+It includes unmaintained bincode and chrono, plus Tokio with an AsyncFd
+advisory. No direct AsyncFd use found in repository Rust sources. Review
+transitive use and compatibility before dependency migrations.
+
+Both desktop smoke scripts rejected an installed Mesa driver outside /usr.
+Their shared check now respects VK_DRIVER_FILES and VK_ICD_FILENAMES.
+Both --check-tools commands passed with the extracted driver and a colon
+list, and rejected a missing driver override. The new scripts/tests/test_lavapipe.py
+covers list search, paths with spaces and driver override precedence.
+
+Desktop Clippy, build and 107 island_ui tests passed. The locked release
+mk_engine tests in hybrid_multigen_validation, island_life_acceptance and
+regional_physical_coupling passed all four slow cases, including both week
+and year reference packs. All 962 engine library tests passed.
+
+Both release render checks passed serially on software Vulkan (10,402 island
+colours, 6,701 estate colours and 48 models). All five input checks passed.
+Run serially because concurrent software rendering produced a blank frame.
+The render script sets INFO for its model count and both scripts wait for
+their child processes during cleanup.
+
+Headless workspace tests reported 2,041 passes, 34 ignored and one failure
+in week_digest_documentation. Updated docs/TESTING.md and the island state
+guide to match the verified pin without changing simulation code.
+The focused documentation test passed after the correction.
+The verified WEEK_DIGEST is `ce484bbe0a433b2ecfcdb30440af5ff0cbb8d4eb48d016c61da648c48357aba5`.
+
+All 19 slow tests passed across targeted locked release runs. The industry
+test originally requested leftover seconds twice and expected a closed
+water audit in the hour that opens the first window. The harness now counts
+requested seconds, checks the exact orbital duration including the scheduler
+remainder, completes the final tick on both timelines and checks the exact
+number of closed windows. No runtime or reference changes. The final
+`island_industry_acceptance` release run passed both the partial-tick
+regression and annual replay in 6,301 seconds. Desktop and nightly CI
+timeouts were raised to 120 and 240 minutes given observed local runtimes.
+Hosted Actions and hardware GPU performance remain unverified.
+
+## Owner-approved hybrid civilisation (2026-12-02)
+
+**Active direction on the `agent-civilisation` branch:** preserve the original Maer-Ken native human population, Gem-D and Gem-K, biological evolution, canon, and physical simulation. External AI agents control separately authorized biological inhabitants using the same canonical action and lifecycle systems. Native autonomy remains intact. Compatible consenting adults may form relationships and reproduce through canonical biology, with independent descendants and persistent lineage. Use native cognition for newborns by default.
+
+Read [the hybrid architecture](docs/agent-world/HYBRID_CIVILISATION.md), [hybrid delivery gates](docs/agent-world/ROADMAP.md), and [the original roadmap](docs/IMPLEMENTATION_READY_ROADMAP.md) before implementing. These supersede AI-only assumptions. Retain historical plans and evidence; do not treat isolated agent-world prototype behavior as integrated production functionality.
+
+### Verification & Swarm Handoff (2026-12-03, commit `035bb33`)
+
+- **SDK, Web, and Ops:** `sdk/python/maer_world.py` (`settle_deceased_estate` + 12 hybrid endpoints) and `scripts/tests/test_phase7_closed_alpha_sdk.py` verified via `.venv/bin/python -m unittest discover -s scripts/tests -v` (**23/23**); `node --test apps/island/tests/*.test.mjs` (**73/73**), `node --test scripts/tests/*.test.mjs` (**12/12**), `node --check` on `apps/island/static/*.js`/`.mjs` (**PASS**), `python3 scripts/check-repository.py` (**PASS**, 24 landing pages); `docs/operations.md` updated for `ISLAND_BEHIND_TLS_PROXY=1`, `/public`, `/api/public/world`, `/api/world/provenance`, 9 hybrid `/api/world/*` POST routes, and `/api/health` 503 watchdog.
+- **Fast / Integration Rust Gates (`@verifier`):** `cargo fmt -p island -p island_ui -p mk_engine -- --check` (**PASS**), `cargo clippy --locked -p island -p island_ui --all-targets -- -D warnings` (**PASS**), `island --lib` (**67/67**, 1 ignored, `164.93s`), `portal_security` (**9/9**, `18.35s`, including `hybrid_world_http_routes_enforce_auth_and_queue_canonical_commands`), `schema` (**4/4**, `0.00s`), `island_ui` (**107/107**), and `island_allocation_bounds` (`--features construction-counters`, **1/1**, `29.12s`).
+- **Release, Slow, Render, Benchmark & Audit Verification (2026-12-03, `48c1798` + `WEEK_DIGEST` re-pin):** `--release` `slow_a_year_of_island_weather_matches_the_reference_packs` (**1/1**, `62.78s`), `--release` `slow_a_week_on_the_island_matches_the_reference_packs` (**1/1**, `92.70s`, owner-approved re-pin `ce484bbe…7aba5`), `--release` `slow_multigenerational_hybrid_validation` (**1/1**, `2.46s`), Bevy X11 `render-smoke.sh` (island & estate) + `interaction-smoke.sh` (**PASS** under Mesa lavapipe), `island_bench` (`benchmarks/2026-12-03-hybrid-release-baseline.json` `83.14 tps` / `743.8 MB` `VmHWM`, `benchmarks/2026-12-03-hybrid-populated-200.json` `18.44 tps` / `776.8 MB` `VmHWM`), `cargo audit` (**PASS**, 15 allowed warnings), `mk_civilisation` (**50/50**), `mk_island_client` (**10/10**). Real-GPU Bevy profiling remains external-hardware-only.
+
+### Gate 1, Gate 2 & Gate 3 progress (2026-12-02)
+
+- **Gate 1 (Baseline inventory):** Verified canonical `mk_civilisation` (30 passed) and `mk_engine` human/replay/snapshot/lifecycle suites (64 passed, 2 ignored `slow_`) and recorded the subsystem inventory in `docs/ISLAND_SYSTEM_STATUS.md`.
+- **Gate 2 (Canonical embodiment & identity migration):** Implemented `regional/embodiment.rs`, `HumanSystem::step_on_with_decisions` (`UPSTREAM.md` item 8), `IslandCommand` / `IslandLife` / `replay.rs` wiring, `SafeSurvival` disconnect fallback, and the `embodiment_bindings` SQLite migration in `mk_civilisation::Store`.
+- **Gate 3 (Shared timed action integration):** Implemented `regional/actions.rs` (`TimedActionState`, `Vessel`, `CoastalFishery`), `FishStock::harvest_biomass`, `MaterialLedger::land_fish`, `EmbodimentRegistry` eligibility helpers, and `IslandCommand::{EnableCoastalFishery, NativeTimedAction, ExternalTimedAction}` wiring across `commands.rs`, `replay.rs`, `life.rs`, and `apps/island/src/serve/{projection,sim}.rs`. Verified `hybrid_actions` (5 passed), `hybrid_embodiment` (4 passed), and `actions`/`fishery`/`materials` unit suites. Next: Gate 4 (shared economy, jobs, property, and inventory ledger reconciliation).
+
 **Dated historical handoff:** Entries below describe the repository at their stated November dates, not live PR status. As of 2026-11-22, replay PR #75 is merged; PRs #76 and #136 remain under fresh CI verification. Check GitHub before treating older draft or pending statuses as current.
 
 Updated 2026-11-08 against `main` after PR #123 merged as `f62afa24fbc6e22bcdf36042a65cbddb4fc8df1d`. This is the front door for whoever picks the island up next, human or agent.

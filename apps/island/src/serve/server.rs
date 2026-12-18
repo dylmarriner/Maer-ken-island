@@ -1,8 +1,11 @@
 //! The dashboard's HTTP API and pages. Reads never change anything; the one
 //! write, `POST /api/humans`, is gated by [`ControlAuth`].
 
-use super::auth::{ControlAuth, ReadAuth};
+use super::auth::{validate_public_bind_auth, ControlAuth, ModerationAction, ReadAuth};
 use super::pages;
+use super::rate_limit::{
+    rate_limit_filter, rate_limited_reply, RateLimitConfig, RateLimited, RateLimiter,
+};
 use super::read;
 use super::sim::{IslandCommand, SimHandle, SimSpeed};
 use super::view;
@@ -68,6 +71,66 @@ fn with<T: Clone + Send>(
     value: T,
 ) -> impl Filter<Extract = (T,), Error = std::convert::Infallible> + Clone {
     warp::any().map(move || value.clone())
+}
+
+fn queue_world_command_route<T, F>(
+    path: warp::filters::BoxedFilter<()>,
+    world: Option<SimHandle>,
+    auth: ControlAuth,
+    what: &'static str,
+    build: F,
+) -> warp::filters::BoxedFilter<(JsonReply,)>
+where
+    T: serde::de::DeserializeOwned + Send + 'static,
+    F: Fn(T) -> IslandCommand + Clone + Send + Sync + 'static,
+{
+    path.and(warp::post())
+        .and(warp::header::optional::<String>("authorization"))
+        .and(warp::body::content_length_limit(MAX_CREATE_BODY))
+        .and(warp::body::bytes())
+        .and(with(world))
+        .and(with(auth))
+        .map(
+            move |authorization: Option<String>,
+                  body: bytes::Bytes,
+                  world: Option<SimHandle>,
+                  auth: ControlAuth| {
+                if !auth.permits(authorization.as_deref()) {
+                    return may_not_write(&auth, what);
+                }
+                let Some(world) = world else {
+                    return json(
+                        StatusCode::CONFLICT,
+                        &serde_json::json!({ "errors": ["No island is running. Start the server with --scenario."] }),
+                    );
+                };
+                let request: T = match serde_json::from_slice(&body) {
+                    Ok(request) => request,
+                    Err(err) => {
+                        return json(
+                            StatusCode::BAD_REQUEST,
+                            &serde_json::json!({ "errors": [format!(
+                                "That request body is not the JSON this endpoint expects: {err}."
+                            )] }),
+                        );
+                    }
+                };
+                match world.send(build(request)) {
+                    Some(id) => json(
+                        StatusCode::ACCEPTED,
+                        &serde_json::json!({
+                            "command": id,
+                            "poll": format!("/api/world/commands/{id}"),
+                        }),
+                    ),
+                    None => json(
+                        StatusCode::CONFLICT,
+                        &serde_json::json!({ "errors": ["The island has stopped, so nothing more will be applied."] }),
+                    ),
+                }
+            },
+        )
+        .boxed()
 }
 
 /// What the dashboard says about itself: how many people there are, where
@@ -770,6 +833,9 @@ impl warp::reject::Reject for NeedsReadToken {}
 /// and says plainly that it does not know what happened, rather than
 /// letting warp return a bare 500 with no body.
 async fn refusals(err: warp::Rejection) -> Result<Box<dyn warp::Reply>, std::convert::Infallible> {
+    if let Some(limited) = err.find::<RateLimited>() {
+        return Ok(Box::new(rate_limited_reply(limited.retry_after_secs)));
+    }
     if err.find::<NeedsReadToken>().is_some() {
         return Ok(Box::new(json(
             StatusCode::UNAUTHORIZED,
@@ -880,6 +946,37 @@ pub fn routes_with_config(
                     "reason": "No island is running. Start the server with --scenario to simulate one."
                 }),
             ),
+        });
+
+    let get_public_world = warp::path!("api" / "public" / "world")
+        .and(read())
+        .and(with(world.clone()))
+        .map(|world: Option<SimHandle>| {
+            let body = match world {
+                Some(handle) => {
+                    let current = handle.projection();
+                    serde_json::json!({
+                        "running": current.running,
+                        "clock": current.clock,
+                        "land": current.land,
+                        "estate": current.estate,
+                        "stocks": current.stocks,
+                        "people": current.people,
+                        "records_at_tick": current.records_at_tick,
+                        "read_only": true,
+                    })
+                }
+                None => serde_json::json!({
+                    "running": false,
+                    "read_only": true,
+                    "reason": "No island is running. Start the server with --scenario to simulate one."
+                }),
+            };
+            warp::reply::with_header(
+                warp::reply::with_status(warp::reply::json(&body), StatusCode::OK),
+                "cache-control",
+                "public, max-age=1, stale-while-revalidate=5",
+            )
         });
 
     let get_status = warp::path!("api" / "status")
@@ -1605,7 +1702,7 @@ pub fn routes_with_config(
             }
             json(
                 StatusCode::NOT_FOUND,
-                &serde_json::json!({ "errors": ["No such endpoint. The dashboard serves /api/status, /api/world, /api/world/<estate|vegetation|materials|clock>, /api/world/estate/layout, /api/world/humans, /api/world/humans/<agent-id>, /api/world/interventions, /api/world/commands/<id>, /api/properties, /api/economy, /api/industry, /api/power, /api/timber, /api/food, /api/timeline, /api/conversations, /api/map.png, /api/vegetation.png, /api/patch.png, /api/elevation.bin, /api/cover.bin, /api/cell/<row>/<col>, /api/trees, /api/control, /api/health, /api/humans, /api/humans/<agent-id>, /api/activity and /api/creator/options."] }),
+                &serde_json::json!({ "errors": ["No such endpoint. The dashboard serves /api/status, /api/world, /api/world/operator, /api/world/<estate|vegetation|materials|clock>, /api/world/estate/layout, /api/world/humans, /api/world/humans/<agent-id>, /api/world/interventions, /api/world/fishery, /api/world/payroll, /api/world/commands/<id>, /api/properties, /api/economy, /api/industry, /api/power, /api/timber, /api/food, /api/timeline, /api/conversations, /api/map.png, /api/vegetation.png, /api/patch.png, /api/elevation.bin, /api/cover.bin, /api/cell/<row>/<col>, /api/trees, /api/control, /api/health, /api/humans, /api/humans/<agent-id>, /api/activity and /api/creator/options."] }),
             )
         });
 
@@ -1715,6 +1812,395 @@ pub fn routes_with_config(
             ),
         });
 
+    #[derive(serde::Deserialize)]
+    struct SuspendExternalAccountRequest {
+        audit_id: String,
+        operator_id: String,
+        account_id: String,
+        reason: String,
+        #[serde(default)]
+        revoke: bool,
+    }
+
+    let post_moderation_suspend = warp::path!("api" / "world" / "moderation" / "suspend")
+        .and(warp::post())
+        .and(warp::header::optional::<String>("authorization"))
+        .and(warp::body::content_length_limit(MAX_CREATE_BODY))
+        .and(warp::body::bytes())
+        .and(with(world.clone()))
+        .and(with(auth.clone()))
+        .map(
+            |authorization: Option<String>,
+             body: bytes::Bytes,
+             world: Option<SimHandle>,
+             auth: ControlAuth| {
+                if !auth.permits(authorization.as_deref()) {
+                    return may_not_write(&auth, "moderate external accounts");
+                }
+                let Some(world) = world else {
+                    return json(
+                        StatusCode::CONFLICT,
+                        &serde_json::json!({ "errors": ["No island is running. Start the server with --scenario."] }),
+                    );
+                };
+                let request: SuspendExternalAccountRequest = match serde_json::from_slice(&body) {
+                    Ok(request) => request,
+                    Err(err) => {
+                        return json(
+                            StatusCode::BAD_REQUEST,
+                            &serde_json::json!({ "errors": [format!(
+                                "That request body is not the JSON this endpoint expects: {err}."
+                            )] }),
+                        );
+                    }
+                };
+                let tick = world.projection().clock.tick;
+                let action = ModerationAction::SuspendExternalAccount {
+                    account_id: request.account_id,
+                    reason: request.reason,
+                    revoke: request.revoke,
+                };
+                let (command, audit) = match action.execute(request.audit_id, tick, request.operator_id) {
+                    Ok(result) => result,
+                    Err(err) => {
+                        return json(
+                            StatusCode::UNPROCESSABLE_ENTITY,
+                            &serde_json::json!({ "errors": [err.to_string()] }),
+                        );
+                    }
+                };
+                match world.send(IslandCommand::ExternalAccountLifecycle(command)) {
+                    Some(id) => json(
+                        StatusCode::ACCEPTED,
+                        &serde_json::json!({
+                            "command": id,
+                            "poll": format!("/api/world/commands/{id}"),
+                            "audit": audit,
+                        }),
+                    ),
+                    None => json(
+                        StatusCode::CONFLICT,
+                        &serde_json::json!({ "errors": ["The island has stopped, so nothing more will be applied."] }),
+                    ),
+                }
+            },
+        );
+
+    let post_world_embodiment_admit = queue_world_command_route(
+        warp::path!("api" / "world" / "embodiments" / "admit").boxed(),
+        world.clone(),
+        auth.clone(),
+        "admit external embodiments",
+        |req: mk_engine::regional::embodiment::AdmitExternalAccountRequest| {
+            IslandCommand::AdmitExternalAccount(Box::new(req))
+        },
+    );
+
+    let post_world_embodiment_lifecycle = queue_world_command_route(
+        warp::path!("api" / "world" / "embodiments" / "lifecycle").boxed(),
+        world.clone(),
+        auth.clone(),
+        "update external embodiment lifecycle",
+        IslandCommand::ExternalAccountLifecycle,
+    );
+
+    let post_world_embodiment_intentions = queue_world_command_route(
+        warp::path!("api" / "world" / "embodiments" / "intentions").boxed(),
+        world.clone(),
+        auth.clone(),
+        "submit external embodiment intentions",
+        IslandCommand::ExternalIntention,
+    );
+
+    let post_world_embodiment_parenting_consent = queue_world_command_route(
+        warp::path!("api" / "world" / "embodiments" / "parenting-consent").boxed(),
+        world.clone(),
+        auth.clone(),
+        "update parenting consent",
+        IslandCommand::SetParentingConsent,
+    );
+
+    let post_world_timed_actions = queue_world_command_route(
+        warp::path!("api" / "world" / "timed-actions").boxed(),
+        world.clone(),
+        auth.clone(),
+        "submit external timed actions",
+        IslandCommand::ExternalTimedAction,
+    );
+
+    let post_world_society = queue_world_command_route(
+        warp::path!("api" / "world" / "society").boxed(),
+        world.clone(),
+        auth.clone(),
+        "submit external society actions",
+        IslandCommand::ExternalSocietyAction,
+    );
+
+    let post_world_social = queue_world_command_route(
+        warp::path!("api" / "world" / "social").boxed(),
+        world.clone(),
+        auth.clone(),
+        "submit external social lifecycle actions",
+        IslandCommand::ExternalSocialLifecycle,
+    );
+
+    let post_world_reconcile = queue_world_command_route(
+        warp::path!("api" / "world" / "reconcile").boxed(),
+        world.clone(),
+        auth.clone(),
+        "reconcile gateway ledger",
+        |import: mk_engine::regional::society::GatewayReconciliationImport| {
+            IslandCommand::ReconcileGatewayLedger(Box::new(import))
+        },
+    );
+
+    #[derive(serde::Deserialize)]
+    struct SettleEstateRequest {
+        deceased_id: String,
+    }
+
+    let post_world_estates_settle = queue_world_command_route(
+        warp::path!("api" / "world" / "estates" / "settle").boxed(),
+        world.clone(),
+        auth.clone(),
+        "settle deceased estate",
+        |req: SettleEstateRequest| IslandCommand::SettleDeceasedEstate {
+            deceased_id: req.deceased_id,
+        },
+    );
+
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct EnableCoastalFisheryRequest {
+        resilience: mk_engine::regional::industry::fishery::Resilience,
+        carrying_capacity_t: f64,
+    }
+
+    let post_world_fishery = warp::path!("api" / "world" / "fishery")
+        .and(warp::post())
+        .and(warp::header::optional::<String>("authorization"))
+        .and(warp::body::content_length_limit(MAX_CREATE_BODY))
+        .and(warp::body::bytes())
+        .and(with(world.clone()))
+        .and(with(auth.clone()))
+        .map(
+            |authorization: Option<String>,
+             body: bytes::Bytes,
+             world: Option<SimHandle>,
+             auth: ControlAuth| {
+                if !auth.permits(authorization.as_deref()) {
+                    return may_not_write(&auth, "enable coastal fishery");
+                }
+                let Some(world) = world else {
+                    return json(
+                        StatusCode::CONFLICT,
+                        &serde_json::json!({ "errors": ["No island is running. Start the server with --scenario."] }),
+                    );
+                };
+                let req: EnableCoastalFisheryRequest = match serde_json::from_slice(&body) {
+                    Ok(req) => req,
+                    Err(err) => {
+                        return json(
+                            StatusCode::BAD_REQUEST,
+                            &serde_json::json!({ "errors": [format!(
+                                "That request body is not the JSON this endpoint expects: {err}."
+                            )] }),
+                        );
+                    }
+                };
+                if !req.carrying_capacity_t.is_finite() || req.carrying_capacity_t <= 0.0 {
+                    return json(
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        &serde_json::json!({ "errors": ["carrying_capacity_t must be a finite positive number."] }),
+                    );
+                }
+                match world.send(IslandCommand::EnableCoastalFishery {
+                    resilience: req.resilience,
+                    carrying_capacity_t: req.carrying_capacity_t,
+                }) {
+                    Some(id) => json(
+                        StatusCode::ACCEPTED,
+                        &serde_json::json!({
+                            "command": id,
+                            "poll": format!("/api/world/commands/{id}"),
+                        }),
+                    ),
+                    None => json(
+                        StatusCode::CONFLICT,
+                        &serde_json::json!({ "errors": ["The island has stopped, so nothing more will be applied."] }),
+                    ),
+                }
+            },
+        );
+
+    let post_world_payroll = warp::path!("api" / "world" / "payroll")
+        .and(warp::post())
+        .and(warp::header::optional::<String>("authorization"))
+        .and(warp::body::content_length_limit(MAX_CREATE_BODY))
+        .and(warp::body::bytes())
+        .and(with(world.clone()))
+        .and(with(auth.clone()))
+        .map(
+            |authorization: Option<String>,
+             body: bytes::Bytes,
+             world: Option<SimHandle>,
+             auth: ControlAuth| {
+                if !auth.permits(authorization.as_deref()) {
+                    return may_not_write(&auth, "run enterprise payroll");
+                }
+                let Some(world) = world else {
+                    return json(
+                        StatusCode::CONFLICT,
+                        &serde_json::json!({ "errors": ["No island is running. Start the server with --scenario."] }),
+                    );
+                };
+                if !body.is_empty() {
+                    if let Err(err) =
+                        serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(&body)
+                    {
+                        return json(
+                            StatusCode::BAD_REQUEST,
+                            &serde_json::json!({ "errors": [format!(
+                                "That request body is not the JSON object this endpoint expects: {err}."
+                            )] }),
+                        );
+                    }
+                }
+                match world.send(IslandCommand::RunEnterprisePayroll) {
+                    Some(id) => json(
+                        StatusCode::ACCEPTED,
+                        &serde_json::json!({
+                            "command": id,
+                            "poll": format!("/api/world/commands/{id}"),
+                        }),
+                    ),
+                    None => json(
+                        StatusCode::CONFLICT,
+                        &serde_json::json!({ "errors": ["The island has stopped, so nothing more will be applied."] }),
+                    ),
+                }
+            },
+        );
+
+    let get_world_operator = warp::path!("api" / "world" / "operator")
+        .and(read())
+        .and(warp::header::optional::<String>("authorization"))
+        .and(with(world.clone()))
+        .and(with(auth.clone()))
+        .map(
+            |authorization: Option<String>, world: Option<SimHandle>, auth: ControlAuth| {
+                if !auth.permits(authorization.as_deref()) {
+                    return may_not_write(&auth, "inspect operator state");
+                }
+                let Some(world) = world else {
+                    return json(
+                        StatusCode::OK,
+                        &serde_json::json!({
+                            "running": false,
+                            "writes_mode": auth.mode(),
+                            "writes": auth.describe(),
+                            "paused": false,
+                            "speed": null,
+                            "steps_owed": 0,
+                            "can_snapshot": false,
+                            "has_computer_bridge": false,
+                            "embodiments": [],
+                            "deceased_ids": [],
+                        }),
+                    );
+                };
+                let pacing = world.pacing();
+                let current = world.projection();
+                let deceased_ids: Vec<&str> = current
+                    .people
+                    .iter()
+                    .filter(|person| !person.alive)
+                    .map(|person| person.agent_id.as_str())
+                    .collect();
+                json(
+                    StatusCode::OK,
+                    &serde_json::json!({
+                        "running": current.running,
+                        "tick": current.clock.tick,
+                        "paused": pacing.paused,
+                        "speed": pacing.speed.describe(),
+                        "steps_owed": pacing.steps_owed,
+                        "can_snapshot": world.can_snapshot(),
+                        "has_computer_bridge": world.has_computer_bridge(),
+                        "writes_mode": auth.mode(),
+                        "writes": auth.describe(),
+                        "embodiments": &*current.embodiments,
+                        "deceased_ids": deceased_ids,
+                    }),
+                )
+            },
+        );
+
+    let provenance_ctrl_secret = match &auth {
+        ControlAuth::BearerToken(t) => Some(t.clone()),
+        _ => None,
+    };
+    let provenance_read_secret = match &config.reads {
+        ReadAuth::BearerToken(t) => Some(t.clone()),
+        _ => None,
+    };
+    let get_world_provenance = warp::path!("api" / "world" / "provenance")
+        .and(read())
+        .and(with(world.clone()))
+        .and(with(provenance_ctrl_secret))
+        .and(with(provenance_read_secret))
+        .map(
+            |world: Option<SimHandle>,
+             ctrl_secret: Option<String>,
+             read_secret: Option<String>| match world {
+                None => json(
+                    StatusCode::NOT_FOUND,
+                    &serde_json::json!({ "errors": ["No island is running."] }),
+                ),
+                Some(world) => {
+                    let current = world.projection();
+                    let env_cs_url = std::env::var("COMPUTER_SERVICE_URL").ok();
+                    let env_cs_tok = std::env::var("COMPUTER_SERVICE_TOKEN").ok();
+                    let env_mk_key = std::env::var("MK_STORAGE_KEY").ok();
+                    let mut secrets: Vec<&str> = vec!["http://127.0.0.1:8002"];
+                    if let Some(s) = ctrl_secret.as_deref() {
+                        secrets.push(s);
+                    }
+                    if let Some(s) = read_secret.as_deref() {
+                        secrets.push(s);
+                    }
+                    if let Some(s) = env_cs_url.as_deref().filter(|v| !v.is_empty()) {
+                        secrets.push(s);
+                    }
+                    if let Some(s) = env_cs_tok.as_deref().filter(|v| !v.is_empty()) {
+                        secrets.push(s);
+                    }
+                    if let Some(s) = env_mk_key.as_deref().filter(|v| !v.is_empty()) {
+                        secrets.push(s);
+                    }
+                    let entries: Vec<serde_json::Value> = current
+                        .timeline
+                        .iter()
+                        .map(|entry| {
+                            serde_json::json!({
+                                "tick": entry.tick,
+                                "sequence": entry.sequence,
+                                "what": mk_engine::regional::provenance::scrub_secrets(&entry.what, &secrets),
+                            })
+                        })
+                        .collect();
+                    json(
+                        StatusCode::OK,
+                        &serde_json::json!({
+                            "entries": entries,
+                            "tick": current.clock.tick,
+                            "secret_free": true,
+                        }),
+                    )
+                }
+            },
+        );
+
     let api = get_status
         .or(get_estate_layout)
         .or(get_properties)
@@ -1733,9 +2219,24 @@ pub fn routes_with_config(
         .or(get_patch)
         .or(get_elevation)
         .or(get_cover)
+        .or(get_public_world)
         .or(get_world)
         .or(post_world_human)
         .or(post_world_intervention)
+        .or(post_moderation_suspend)
+        .or(post_world_embodiment_admit)
+        .or(post_world_embodiment_lifecycle)
+        .or(post_world_embodiment_intentions)
+        .or(post_world_embodiment_parenting_consent)
+        .or(post_world_timed_actions)
+        .or(post_world_society)
+        .or(post_world_social)
+        .or(post_world_reconcile)
+        .or(post_world_estates_settle)
+        .or(post_world_fishery)
+        .or(post_world_payroll)
+        .or(get_world_operator)
+        .or(get_world_provenance)
         .or(get_world_human)
         .or(get_world_humans)
         .or(get_command)
@@ -1748,11 +2249,13 @@ pub fn routes_with_config(
         .or(post)
         .or(unknown_api);
 
-    // Everything else goes through the read gate, which passes freely when
-    // no read token is configured -- the default, and what every existing
-    // caller sees.
-    let gated =
-        read_gate(config.reads.clone(), auth.clone()).and(api.or(pages::routes_for(backend)));
+    // Everything else goes through the rate limiter and read gate, which passes
+    // freely when no read token is configured -- the default, and what every
+    // existing caller sees.
+    let limiter = RateLimiter::new(RateLimitConfig::default());
+    let gated = rate_limit_filter(limiter)
+        .and(read_gate(config.reads.clone(), auth.clone()))
+        .and(api.or(pages::routes_for(backend)));
 
     // Recovered here, *inside* the CORS wrapper below, and that ordering
     // is the whole point. A refusal produced outside it carries no
@@ -1923,6 +2426,15 @@ pub async fn run_with_config(
     world: Option<SimHandle>,
     config: ServeConfig,
 ) -> std::io::Result<()> {
+    let control_token = match &config.control {
+        ControlAuth::BearerToken(token) => Some(token.as_str()),
+        _ => None,
+    };
+    let behind_tls_proxy = std::env::var("ISLAND_BEHIND_TLS_PROXY")
+        .is_ok_and(|value| value == "1" || value.eq_ignore_ascii_case("true"));
+    validate_public_bind_auth(bind, &config.reads, control_token, behind_tls_proxy)
+        .map_err(|err| std::io::Error::new(std::io::ErrorKind::PermissionDenied, err))?;
+
     let listener = tokio::net::TcpListener::bind(bind).await?;
     warp::serve(routes_with_config(population, world, config))
         .incoming(listener)

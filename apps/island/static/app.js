@@ -75,6 +75,21 @@ export function townWorkerRows(enterprises) {
     );
 }
 
+/** Whether the dashboard should render in zero-mutation public spectator mode. */
+export function isReadOnlyPublicViewer(serverStatus, search = "") {
+  if (serverStatus?.writes_mode === "disabled") return true;
+  if (!search) return false;
+  return new URLSearchParams(search).get("readonly") === "1";
+}
+
+/** Hide operator-only navigation links when rendering in read-only public mode. */
+export function syncViewerNavigation(readOnlyPublic) {
+  if (typeof document === "undefined") return;
+  for (const link of document.querySelectorAll("[data-operator-only]")) {
+    link.hidden = Boolean(readOnlyPublic);
+  }
+}
+
 /** A sentence a person can act on, whatever the fetch failure was. */
 export function explain(error) {
   const message = error && error.message ? error.message : String(error);
